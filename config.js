@@ -1,5 +1,5 @@
 /**
- * CONFIGURACIÓN CENTRAL (v6.2 - Reproducción por segmentos sin recortar + Logo UNRC.png)
+ * CONFIGURACIÓN CENTRAL (v6.3 - Modo Desarrollador sin bloqueos + Pausa/Reanudar en audios y videos)
  * Proyecto: "Educar en la era virtual: escuchar como condición necesaria para el aprendizaje"
  * Universidad Nacional Rosario Castellanos
  *
@@ -147,18 +147,26 @@ const APP_CONFIG = {
   ],
 
   // ==========================================================================
-  // MODO DE OPERACIÓN
+  // MODO DE OPERACIÓN (PRUEBAS VS PRODUCCIÓN)
   // - MODO_DEMO_SIN_AUDIOS:
-  //     true  -> Si un MP3/MP4 todavía no existe, usa voz simulada para que puedas probar.
-  //     false -> Modo producción estricto (oculta todo lo de prueba y exige archivos reales).
+  //     true  -> Modo prueba (habilita monitor inferior y herramientas de desarrollador).
+  //     false -> PRODUCCIÓN DEFINITIVA: oculta todo lo de prueba y reactiva TODOS los bloqueos
+  //              estrictos para participantes automáticamente.
+  // - MODO_DESARROLLADOR_SIN_BLOQUEOS:
+  //     true  -> (Solo activo mientras MODO_DEMO_SIN_AUDIOS sea true) Permite saltarse bloqueos
+  //              de espera de audio/video, pruebas acústicas, preguntas y cierre para pruebas rápidas.
   // - FORZAR_VOZ_SIMULADA_DEMO:
-  //     false -> Intenta reproducir PRIMERO tus archivos reales en assets/ y solo usa voz
-  //              simulada si falta alguno. (Cámbialo a true solo si aún no subes ningún audio).
+  //     false -> Reproduce PRIMERO tus archivos reales en assets/ y solo usa voz simulada si falta alguno.
+  // - PERMITIR_PAUSAR_MEDIA:
+  //     true  -> Permite pausar y reanudar todos los videos y audios (estímulos, preguntas,
+  //              opciones y cierre) sin exponer barra para adelantar.
   // ==========================================================================
   MODO_DEMO_SIN_AUDIOS: true,
+  MODO_DESARROLLADOR_SIN_BLOQUEOS: true,
   FORZAR_VOZ_SIMULADA_DEMO: false,
+  PERMITIR_PAUSAR_MEDIA: true,
 
-  // Reglas de reproducción de estímulos
+  // Reglas de reproducción de estímulos (se aplican estrictamente en producción)
   PERMITIR_REPETIR_AUDIO_BASE: false,
   BLOQUEAR_AVANCE_HASTA_FIN_BASE: true,
   BLOQUEAR_RESPUESTA_HASTA_FIN_PREGUNTA: false,

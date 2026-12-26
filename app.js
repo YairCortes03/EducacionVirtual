@@ -1,5 +1,7 @@
 /**
- * MOTOR LÓGICO (v6.2) - Plataforma de Evaluación Auditiva (UNRC)
+ * MOTOR LÓGICO (v6.3) - Plataforma de Evaluación Auditiva (UNRC)
+ * - Pausa y reanudación en todos los videos y audios (sin adelantar).
+ * - Modo desarrollador sin bloqueos (se desactiva automáticamente en producción).
  * - Reproducción segmentada por marcas de tiempo (inicioSeg/finSeg) sin recortar archivos físicos.
  * - Resolución inteligente de rutas por subcarpetas + soporte de media-manifest.js para GitHub/Vercel.
  * - Paso 3: Respuesta única (radio) en Condición física y Situación emocional.
@@ -261,6 +263,14 @@
     return "Computadora";
   }
 
+  function esModoDevSinBloqueos() {
+    return Boolean(APP_CONFIG.MODO_DEMO_SIN_AUDIOS && APP_CONFIG.MODO_DESARROLLADOR_SIN_BLOQUEOS);
+  }
+
+  function permitirPausaMedia() {
+    return APP_CONFIG.PERMITIR_PAUSAR_MEDIA !== false;
+  }
+
   function truncarDecimales(num, decimales = 2) {
     const n = Number(num);
     if (!Number.isFinite(n)) return 0;
@@ -327,6 +337,79 @@
   let activeSegmentTimer = null;
   let activeSpeechToken = 0;
 
+  // Controlador único de reproducción activa (permite pausar/reanudar cualquier audio o video)
+  const playbackCtrl = {
+    key: null,
+    mediaEl: null,
+    isDemoSpeech: false,
+    isPaused: false,
+    isFinished: true,
+    onPause: null,
+    onResume: null,
+    onStop: null,
+    startWatch: null,
+    stopWatch: null,
+    getRelTimes: null
+  };
+
+  function resetPlaybackCtrl(notifyStop = false) {
+    const prevOnStop = playbackCtrl.onStop;
+    const wasActive = !playbackCtrl.isFinished && playbackCtrl.key !== null;
+
+    playbackCtrl.key = null;
+    playbackCtrl.mediaEl = null;
+    playbackCtrl.isDemoSpeech = false;
+    playbackCtrl.isPaused = false;
+    playbackCtrl.isFinished = true;
+    playbackCtrl.onPause = null;
+    playbackCtrl.onResume = null;
+    playbackCtrl.onStop = null;
+    playbackCtrl.startWatch = null;
+    playbackCtrl.stopWatch = null;
+    playbackCtrl.getRelTimes = null;
+
+    if (notifyStop && wasActive && typeof prevOnStop === "function") {
+      try { prevOnStop(); } catch (_) {}
+    }
+  }
+
+  function togglePauseForKey(key) {
+    if (!permitirPausaMedia()) return false;
+    if (playbackCtrl.key !== key || playbackCtrl.isFinished) return false;
+
+    if (!playbackCtrl.isPaused) {
+      // Pausar reproducción activa
+      playbackCtrl.isPaused = true;
+      if (typeof playbackCtrl.stopWatch === "function") playbackCtrl.stopWatch();
+      if (playbackCtrl.isDemoSpeech) {
+        if ("speechSynthesis" in window && window.speechSynthesis.speaking) {
+          try { window.speechSynthesis.pause(); } catch (_) {}
+        }
+      } else if (playbackCtrl.mediaEl && !playbackCtrl.mediaEl.paused) {
+        try { playbackCtrl.mediaEl.pause(); } catch (_) {}
+      }
+      const times = typeof playbackCtrl.getRelTimes === "function" ? playbackCtrl.getRelTimes() : { cur: 0, dur: 0 };
+      if (typeof playbackCtrl.onPause === "function") playbackCtrl.onPause(times.cur, times.dur);
+      return true;
+    } else {
+      // Reanudar reproducción pausada
+      playbackCtrl.isPaused = false;
+      if (playbackCtrl.isDemoSpeech) {
+        if ("speechSynthesis" in window && window.speechSynthesis.paused) {
+          try { window.speechSynthesis.resume(); } catch (_) {}
+        }
+        if (typeof playbackCtrl.startWatch === "function") playbackCtrl.startWatch();
+      } else if (playbackCtrl.mediaEl) {
+        const p = playbackCtrl.mediaEl.play();
+        if (p && typeof p.catch === "function") p.catch(() => {});
+        if (typeof playbackCtrl.startWatch === "function") playbackCtrl.startWatch();
+      }
+      const times = typeof playbackCtrl.getRelTimes === "function" ? playbackCtrl.getRelTimes() : { cur: 0, dur: 0 };
+      if (typeof playbackCtrl.onResume === "function") playbackCtrl.onResume(times.cur, times.dur);
+      return true;
+    }
+  }
+
   function stopAllAudiosAndSpeech() {
     activeSpeechToken++;
     if (activeSpeechTimer) {
@@ -337,6 +420,7 @@
       clearInterval(activeSegmentTimer);
       activeSegmentTimer = null;
     }
+    resetPlaybackCtrl(true);
     ["baseAudioElement", "baseVideoElement", "questionAudioElement", "optionAudioElement", "closingAudioElement"].forEach(id => {
       const m = document.getElementById(id);
       if (m) {
@@ -373,9 +457,13 @@
   function reproducirMediaConRespaldo(mediaEl, srcOrList, textoDemo, callbacks = {}) {
     stopAllAudiosAndSpeech();
     const tokenActual = activeSpeechToken;
+    const key = callbacks.key || null;
     const onStart = callbacks.onStart || (() => {});
     const onProgress = callbacks.onProgress || (() => {});
     const onEnd = callbacks.onEnd || (() => {});
+    const onPause = callbacks.onPause || (() => {});
+    const onResume = callbacks.onResume || (() => {});
+    const onStop = callbacks.onStop || (() => {});
     const onMissingAll = callbacks.onMissingAll || (() => {});
     const segmento = callbacks.segmento || null;
 
@@ -386,30 +474,54 @@
     const lanzarDemoSpeech = () => {
       if (fallbackUsed || tokenActual !== activeSpeechToken) return;
       fallbackUsed = true;
+
+      let fakePct = 15;
+      const startSpeechWatch = () => {
+        if (activeSpeechTimer) clearInterval(activeSpeechTimer);
+        activeSpeechTimer = setInterval(() => {
+          if (tokenActual !== activeSpeechToken || playbackCtrl.isPaused) return;
+          fakePct = Math.min(95, fakePct + 15);
+          onProgress(fakePct, 0, 0);
+        }, 280);
+      };
+      const stopSpeechWatch = () => {
+        if (activeSpeechTimer) {
+          clearInterval(activeSpeechTimer);
+          activeSpeechTimer = null;
+        }
+      };
+
+      playbackCtrl.key = key;
+      playbackCtrl.mediaEl = null;
+      playbackCtrl.isDemoSpeech = true;
+      playbackCtrl.isPaused = false;
+      playbackCtrl.isFinished = false;
+      playbackCtrl.onPause = onPause;
+      playbackCtrl.onResume = onResume;
+      playbackCtrl.onStop = onStop;
+      playbackCtrl.startWatch = startSpeechWatch;
+      playbackCtrl.stopWatch = stopSpeechWatch;
+      playbackCtrl.getRelTimes = () => ({ cur: 0, dur: 0 });
+
       onStart(true);
 
       if ("speechSynthesis" in window && textoDemo) {
         const utter = new SpeechSynthesisUtterance(textoDemo);
         utter.lang = "es-MX";
         utter.rate = 1.05;
-        let fakePct = 15;
         onProgress(fakePct, 0, 0);
-        activeSpeechTimer = setInterval(() => {
-          if (tokenActual !== activeSpeechToken) return;
-          fakePct = Math.min(95, fakePct + 15);
-          onProgress(fakePct, 0, 0);
-        }, 280);
+        startSpeechWatch();
         utter.onend = () => {
           if (tokenActual !== activeSpeechToken) return;
-          clearInterval(activeSpeechTimer);
-          activeSpeechTimer = null;
+          stopSpeechWatch();
+          resetPlaybackCtrl(false);
           onProgress(100, 0, 0);
           onEnd(true);
         };
         utter.onerror = () => {
           if (tokenActual !== activeSpeechToken) return;
-          clearInterval(activeSpeechTimer);
-          activeSpeechTimer = null;
+          stopSpeechWatch();
+          resetPlaybackCtrl(false);
           onProgress(100, 0, 0);
           onEnd(true);
         };
@@ -417,7 +529,10 @@
       } else {
         onProgress(100, 0, 0);
         setTimeout(() => {
-          if (tokenActual === activeSpeechToken) onEnd(true);
+          if (tokenActual === activeSpeechToken) {
+            resetPlaybackCtrl(false);
+            onEnd(true);
+          }
         }, 800);
       }
     };
@@ -434,6 +549,7 @@
         if (APP_CONFIG.MODO_DEMO_SIN_AUDIOS) {
           lanzarDemoSpeech();
         } else {
+          resetPlaybackCtrl(false);
           onMissingAll(candidatos[0] || "archivo multimedia");
           onEnd(false);
         }
@@ -443,6 +559,7 @@
       const urlActual = candidatos[idxCandidato++];
       let yaFalloEste = false;
       let segmentoTerminado = false;
+      let startedNotified = false;
       let inicioEf = 0;
       let finEf = null;
 
@@ -451,18 +568,6 @@
           clearInterval(activeSegmentTimer);
           activeSegmentTimer = null;
         }
-      };
-
-      const finalizarReproduccion = (durRel) => {
-        if (segmentoTerminado || tokenActual !== activeSpeechToken) return;
-        segmentoTerminado = true;
-        limpiarRelojSegmento();
-        if (!mediaEl.paused) {
-          try { mediaEl.pause(); } catch (_) {}
-        }
-        const d = Number.isFinite(durRel) && durRel > 0 ? durRel : (mediaEl.duration || 0);
-        onProgress(100, d, d);
-        onEnd(false);
       };
 
       const calcularLimitesSegmento = () => {
@@ -487,8 +592,36 @@
         }
       };
 
-      const actualizarProgreso = () => {
+      const getRelTimes = () => {
+        calcularLimitesSegmento();
+        const curAbs = mediaEl.currentTime || 0;
+        if (finEf !== null && finEf > inicioEf) {
+          return {
+            cur: Math.max(0, curAbs - inicioEf),
+            dur: Math.max(0.1, finEf - inicioEf)
+          };
+        }
+        return {
+          cur: curAbs,
+          dur: Number.isFinite(mediaEl.duration) && mediaEl.duration > 0 ? mediaEl.duration : 0
+        };
+      };
+
+      const finalizarReproduccion = (durRel) => {
         if (segmentoTerminado || tokenActual !== activeSpeechToken) return;
+        segmentoTerminado = true;
+        limpiarRelojSegmento();
+        if (!mediaEl.paused) {
+          try { mediaEl.pause(); } catch (_) {}
+        }
+        resetPlaybackCtrl(false);
+        const d = Number.isFinite(durRel) && durRel > 0 ? durRel : (mediaEl.duration || 0);
+        onProgress(100, d, d);
+        onEnd(false);
+      };
+
+      const actualizarProgreso = () => {
+        if (segmentoTerminado || playbackCtrl.isPaused || tokenActual !== activeSpeechToken) return;
         calcularLimitesSegmento();
 
         const curAbs = mediaEl.currentTime || 0;
@@ -506,6 +639,13 @@
         }
       };
 
+      const iniciarRelojSegmento = () => {
+        limpiarRelojSegmento();
+        if (segmento) {
+          activeSegmentTimer = setInterval(actualizarProgreso, 80);
+        }
+      };
+
       const manejarFallo = () => {
         if (yaFalloEste || tokenActual !== activeSpeechToken) return;
         yaFalloEste = true;
@@ -516,11 +656,23 @@
 
       mediaEl.onplay = () => {
         if (tokenActual !== activeSpeechToken) return;
-        onStart(false);
-        limpiarRelojSegmento();
-        if (segmento) {
-          activeSegmentTimer = setInterval(actualizarProgreso, 80);
+        playbackCtrl.key = key;
+        playbackCtrl.mediaEl = mediaEl;
+        playbackCtrl.isDemoSpeech = false;
+        playbackCtrl.isPaused = false;
+        playbackCtrl.isFinished = false;
+        playbackCtrl.onPause = onPause;
+        playbackCtrl.onResume = onResume;
+        playbackCtrl.onStop = onStop;
+        playbackCtrl.startWatch = iniciarRelojSegmento;
+        playbackCtrl.stopWatch = limpiarRelojSegmento;
+        playbackCtrl.getRelTimes = getRelTimes;
+
+        if (!startedNotified) {
+          startedNotified = true;
+          onStart(false);
         }
+        iniciarRelojSegmento();
       };
       mediaEl.ontimeupdate = actualizarProgreso;
       mediaEl.onended = () => {
@@ -655,7 +807,12 @@
     document.getElementById("headerProyecto").textContent = APP_CONFIG.PROYECTO_TITULO;
 
     if (APP_CONFIG.MODO_DEMO_SIN_AUDIOS) {
-      document.getElementById("demoBadge").classList.remove("hidden");
+      const badge = document.getElementById("demoBadge");
+      badge.classList.remove("hidden");
+      if (esModoDevSinBloqueos()) {
+        badge.textContent = "MODO DEV (SIN BLOQUEOS)";
+        document.querySelectorAll(".dev-only").forEach(el => el.classList.remove("hidden"));
+      }
       document.getElementById("demoQuickStartBox").classList.remove("hidden");
       document.getElementById("demoDebugDrawer").classList.remove("hidden");
     }
@@ -690,6 +847,39 @@
       const hidden = body.classList.toggle("hidden");
       btnToggleLog.textContent = hidden ? "Ver registro" : "Ocultar registro";
     });
+
+    // Atajos de navegación rápida para desarrolladores (solo activos en Modo Dev)
+    const btnDevNextBlock = document.getElementById("btnDevNextBlock");
+    if (btnDevNextBlock) {
+      btnDevNextBlock.addEventListener("click", () => {
+        if (!esModoDevSinBloqueos()) return;
+        if (!state.sheetId) {
+          alert("Primero inicia una sesión (con 'Ir directo al Bloque 1' o completando hasta el Paso 5).");
+          return;
+        }
+        if (state.currentBlockIndex < APP_CONFIG.BLOQUES_ESTRUCTURA.length - 1) {
+          state.currentBlockIndex++;
+          prepareStimulusBlock(state.currentBlockIndex);
+          goToScreen("screen-stimulus");
+        } else {
+          renderClosingGrid();
+          goToScreen("screen-closing");
+        }
+      });
+    }
+
+    const btnDevGoClosing = document.getElementById("btnDevGoClosing");
+    if (btnDevGoClosing) {
+      btnDevGoClosing.addEventListener("click", () => {
+        if (!esModoDevSinBloqueos()) return;
+        if (!state.sheetId) {
+          alert("Primero inicia una sesión para poder probar el cierre y guardado en Drive.");
+          return;
+        }
+        renderClosingGrid();
+        goToScreen("screen-closing");
+      });
+    }
 
     // Botón rápido en Modo Prueba: crea sesión real y salta al Bloque 1
     document.getElementById("btnDemoQuickStart").addEventListener("click", async () => {
@@ -1468,6 +1658,32 @@
 
       goToScreen("screen-prior-knowledge");
     });
+
+    const btnDevSkipAc = document.getElementById("btnDevSkipAcustica");
+    if (btnDevSkipAc) {
+      btnDevSkipAc.addEventListener("click", () => {
+        if (!esModoDevSinBloqueos()) return;
+        stopAllAudiosAndSpeech();
+        state.datosIniciales.pruebaAcustica = {
+          tipoSalida: document.getElementById("inputTipoSalida").value || "Audífonos alámbricos",
+          calibracionRealizada: true,
+          p1GravesHz: acState.p1.done ? acState.p1.hz : 45,
+          p1GravesSeg: acState.p1.done ? acState.p1.seg : 2.5,
+          p2AscendenteHz: acState.p2.done ? acState.p2.hz : 16500,
+          p2AscendenteSeg: acState.p2.done ? acState.p2.seg : 17.0,
+          p3DescendenteHz: acState.p3.done ? acState.p3.hz : 16200,
+          p3DescendenteSeg: acState.p3.done ? acState.p3.seg : 7.6,
+          p4EscalonesHz: acState.p4.done ? acState.p4.hz : 16000,
+          promedioAgudosHz: acState.summary.promedioAgudosHz || 16233,
+          edadAuditivaPromedio: acState.summary.edadAuditivaPromedio || "20 - 24 años",
+          dispersionHz: acState.summary.dispersionHz !== null ? acState.summary.dispersionHz : 500,
+          consistencia: acState.summary.consistencia || "Alta",
+          claridad: document.getElementById("inputClaridad").value || "Sí",
+          molestia: document.getElementById("inputMolestia").value || "No"
+        };
+        goToScreen("screen-prior-knowledge");
+      });
+    }
   }
 
   // ==========================================================================
@@ -1543,6 +1759,19 @@
         showAlert("alert-prior", `No se pudo conectar con el servidor (${err.message}). Verifica tu conexión e intenta de nuevo.`);
       }
     });
+
+    const btnDevSkipPrior = document.getElementById("btnDevSkipPrior");
+    if (btnDevSkipPrior) {
+      btnDevSkipPrior.addEventListener("click", () => {
+        if (!esModoDevSinBloqueos()) return;
+        APP_CONFIG.CONOCIMIENTO_PREVIO_PREGUNTAS.forEach(item => {
+          const targetRadio = document.querySelector(`input[name="prior_q_${item.num}"][value="${item.claveCorrecta}"]`)
+            || document.querySelector(`input[name="prior_q_${item.num}"]`);
+          if (targetRadio) targetRadio.checked = true;
+        });
+        document.getElementById("btnInitSession").click();
+      });
+    }
   }
 
   // ==========================================================================
@@ -1554,6 +1783,15 @@
       return grupoCfg.segmentos[blockIdx];
     }
     return null;
+  }
+
+  function setBaseMediaBtnUI(iconChar, labelText, disabled = false) {
+    const iconEl = document.getElementById("btnPlayBaseIcon");
+    const lblEl = document.getElementById("btnPlayBaseLabel");
+    const btnEl = document.getElementById("btnPlayBaseMedia");
+    if (iconEl) iconEl.textContent = iconChar;
+    if (lblEl) lblEl.textContent = labelText;
+    if (btnEl) btnEl.disabled = disabled;
   }
 
   function prepareStimulusBlock(blockIdx) {
@@ -1572,8 +1810,7 @@
     document.getElementById("stimulusBlockDesc").textContent =
       `Al terminar este bloque responderás ${bloqueCfg.preguntas.length} preguntas sobre lo que acabas de escuchar.`;
 
-    document.getElementById("btnPlayBaseLabel").textContent = `Reproducir ${bloqueCfg.etiqueta}`;
-    document.getElementById("btnPlayBaseMedia").disabled = false;
+    setBaseMediaBtnUI("▶", `Reproducir ${bloqueCfg.etiqueta}`, false);
     document.getElementById("baseMediaProgress").style.width = "0%";
 
     let durTexto = "00:00";
@@ -1583,7 +1820,8 @@
     document.getElementById("baseMediaStatus").textContent = `Listo para iniciar · 00:00 / ${durTexto}`;
 
     const btnStartQ = document.getElementById("btnStartBlockQuestions");
-    btnStartQ.disabled = APP_CONFIG.BLOQUEAR_AVANCE_HASTA_FIN_BASE;
+    // En Modo Dev se libera inmediatamente el botón para no esperar los 5 minutos completos
+    btnStartQ.disabled = esModoDevSinBloqueos() ? false : APP_CONFIG.BLOQUEAR_AVANCE_HASTA_FIN_BASE;
     btnStartQ.textContent = `Responder preguntas del ${bloqueCfg.etiqueta}`;
 
     const videoBox = document.getElementById("stimulusVideoBox");
@@ -1592,6 +1830,7 @@
 
     if (esVideo) {
       videoBox.classList.remove("hidden");
+      videoEl.classList.toggle("clickable-pause", permitirPausaMedia());
       if (APP_CONFIG.MODO_DEMO_SIN_AUDIOS && APP_CONFIG.FORZAR_VOZ_SIMULADA_DEMO) {
         videoEl.classList.add("hidden");
         videoDemo.classList.remove("hidden");
@@ -1604,8 +1843,10 @@
       videoBox.classList.add("hidden");
     }
 
-    if (APP_CONFIG.MODO_DEMO_SIN_AUDIOS) {
-      showAlert("alert-stimulus", `Modo Prueba activo: al reproducir sonará una locución breve simulando el ${bloqueCfg.etiqueta}.`);
+    if (esModoDevSinBloqueos()) {
+      showAlert("alert-stimulus", `Modo Dev activo: puedes pausar/reanudar el ${bloqueCfg.etiqueta} o saltar directo a sus preguntas sin esperar a que termine.`);
+    } else if (APP_CONFIG.MODO_DEMO_SIN_AUDIOS) {
+      showAlert("alert-stimulus", `Modo Prueba activo: al reproducir sonará tu archivo real del ${bloqueCfg.etiqueta} (o voz simulada si falta).`);
     } else {
       showAlert("alert-stimulus", "");
     }
@@ -1619,7 +1860,17 @@
     const statusEl = document.getElementById("baseMediaStatus");
     const btnStartQ = document.getElementById("btnStartBlockQuestions");
 
+    // Permitir hacer clic directamente sobre el video para pausar / reanudar
+    videoEl.addEventListener("click", () => {
+      if (permitirPausaMedia() && !btnPlay.disabled) {
+        btnPlay.click();
+      }
+    });
+
     btnPlay.addEventListener("click", () => {
+      // Si este bloque ya está reproduciéndose o pausado, alterna Pausa / Reanudar
+      if (togglePauseForKey("base")) return;
+
       const bloqueCfg = APP_CONFIG.BLOQUES_ESTRUCTURA[state.currentBlockIndex];
       const grupoCfg = APP_CONFIG.GRUPOS[state.grupo];
       const esVideo = grupoCfg.tipoMedia === "video";
@@ -1630,7 +1881,8 @@
         state.experimentoInicioMs = performance.now();
       }
 
-      if (!APP_CONFIG.PERMITIR_REPETIR_AUDIO_BASE) {
+      // Si no se permite pausar ni repetir, deshabilita de inmediato; si se permite pausar, se queda habilitado como Pausar/Reanudar
+      if (!permitirPausaMedia() && !APP_CONFIG.PERMITIR_REPETIR_AUDIO_BASE && !esModoDevSinBloqueos()) {
         btnPlay.disabled = true;
       }
 
@@ -1644,13 +1896,34 @@
       }
 
       reproducirMediaConRespaldo(mediaEl, mediaSrc, demoText, {
+        key: "base",
         segmento: seg,
         onStart: (isDemo) => {
+          if (permitirPausaMedia()) {
+            setBaseMediaBtnUI("⏸", "Pausar", false);
+          } else {
+            setBaseMediaBtnUI("▶", `Reproduciendo ${bloqueCfg.etiqueta}`, !esModoDevSinBloqueos() && !APP_CONFIG.PERMITIR_REPETIR_AUDIO_BASE);
+          }
           statusEl.textContent = isDemo ? `Reproduciendo ${bloqueCfg.etiqueta} (simulado)...` : `Reproduciendo ${bloqueCfg.etiqueta}...`;
           if (isDemo && esVideo) {
             videoEl.classList.add("hidden");
             document.getElementById("stimulusVideoDemoCard").classList.remove("hidden");
           }
+        },
+        onPause: (cur, dur) => {
+          setBaseMediaBtnUI("▶", "Reanudar", false);
+          statusEl.textContent = dur > 0
+            ? `Pausado · ${formatMMSS(cur)} / ${formatMMSS(dur)}`
+            : `Pausado (${bloqueCfg.etiqueta})`;
+        },
+        onResume: (cur, dur) => {
+          setBaseMediaBtnUI("⏸", "Pausar", false);
+          statusEl.textContent = dur > 0
+            ? `Reproduciendo · ${formatMMSS(cur)} / ${formatMMSS(dur)}`
+            : `Reproduciendo ${bloqueCfg.etiqueta}...`;
+        },
+        onStop: () => {
+          setBaseMediaBtnUI("▶", `Reproducir ${bloqueCfg.etiqueta}`, false);
         },
         onProgress: (pct, cur, dur) => {
           progressEl.style.width = `${pct}%`;
@@ -1662,12 +1935,14 @@
           state.baseMediaFinished = true;
           statusEl.textContent = `${bloqueCfg.etiqueta} finalizado. Puedes responder las preguntas.`;
           btnStartQ.disabled = false;
-          if (APP_CONFIG.PERMITIR_REPETIR_AUDIO_BASE) {
-            btnPlay.disabled = false;
+          if (APP_CONFIG.PERMITIR_REPETIR_AUDIO_BASE || esModoDevSinBloqueos()) {
+            setBaseMediaBtnUI("▶", `Repetir ${bloqueCfg.etiqueta}`, false);
+          } else {
+            setBaseMediaBtnUI("✓", `${bloqueCfg.etiqueta} completado`, true);
           }
         },
         onMissingAll: (ruta) => {
-          btnPlay.disabled = false;
+          setBaseMediaBtnUI("▶", `Reproducir ${bloqueCfg.etiqueta}`, false);
           showAlert("alert-stimulus", `No se encontró el archivo multimedia de este bloque (${ruta}). Verifica tus carpetas en GitHub.`);
         }
       });
@@ -1710,6 +1985,8 @@
     document.getElementById("itemCounterBadge").textContent = `Pregunta ${q.num} de ${totalGlobal}`;
     document.getElementById("questionAudioProgress").style.width = "0%";
     document.getElementById("questionAudioStatus").textContent = "Presiona para escuchar";
+    document.getElementById("btnPlayQuestionIcon").textContent = "▶";
+    document.getElementById("btnPlayQuestionLabel").textContent = "Escuchar pregunta";
     document.getElementById("btnPlayQuestionAudio").disabled = false;
 
     const demoBox = document.getElementById("questionDemoBox");
@@ -1847,13 +2124,40 @@
     const optAudioEl = document.getElementById("optionAudioElement");
     const btnPlayQ = document.getElementById("btnPlayQuestionAudio");
 
+    const setQuestionBtnUI = (iconChar, labelText, disabled = false) => {
+      document.getElementById("btnPlayQuestionIcon").textContent = iconChar;
+      document.getElementById("btnPlayQuestionLabel").textContent = labelText;
+      btnPlayQ.disabled = disabled;
+    };
+
     btnPlayQ.addEventListener("click", () => {
+      if (togglePauseForKey("question")) return;
+
       const q = getQuestionByNum(state.currentItemNum);
-      if (!APP_CONFIG.PERMITIR_REPETIR_PREGUNTA) btnPlayQ.disabled = true;
+      if (!permitirPausaMedia() && !APP_CONFIG.PERMITIR_REPETIR_PREGUNTA && !esModoDevSinBloqueos()) {
+        btnPlayQ.disabled = true;
+      }
 
       reproducirMediaConRespaldo(qAudioEl, q.audioPregunta, q.textoDemo, {
+        key: "question",
         onStart: () => {
+          if (permitirPausaMedia()) setQuestionBtnUI("⏸", "Pausar pregunta", false);
           document.getElementById("questionAudioStatus").textContent = "Reproduciendo pregunta...";
+        },
+        onPause: (cur, dur) => {
+          setQuestionBtnUI("▶", "Reanudar pregunta", false);
+          document.getElementById("questionAudioStatus").textContent = dur > 0
+            ? `Pausado · ${formatMMSS(cur)} / ${formatMMSS(dur)}`
+            : "Pregunta pausada";
+        },
+        onResume: (cur, dur) => {
+          setQuestionBtnUI("⏸", "Pausar pregunta", false);
+          document.getElementById("questionAudioStatus").textContent = dur > 0
+            ? `${formatMMSS(cur)} / ${formatMMSS(dur)}`
+            : "Reproduciendo pregunta...";
+        },
+        onStop: () => {
+          setQuestionBtnUI("▶", "Escuchar pregunta", false);
         },
         onProgress: (pct, cur, dur) => {
           document.getElementById("questionAudioProgress").style.width = `${pct}%`;
@@ -1863,6 +2167,8 @@
         },
         onEnd: () => {
           state.questionPlayed = true;
+          const puedeRepetir = APP_CONFIG.PERMITIR_REPETIR_PREGUNTA || esModoDevSinBloqueos();
+          setQuestionBtnUI("▶", puedeRepetir ? "Escuchar de nuevo" : "Pregunta escuchada", !puedeRepetir);
           document.getElementById("questionAudioStatus").textContent = "Pregunta reproducida";
         }
       });
@@ -1876,7 +2182,7 @@
       const mod = btn.dataset.modality;
 
       if (mod === "Elegir" && !q.permitirElegir) return;
-      if (APP_CONFIG.BLOQUEAR_RESPUESTA_HASTA_FIN_PREGUNTA && !state.questionPlayed) {
+      if (!esModoDevSinBloqueos() && APP_CONFIG.BLOQUEAR_RESPUESTA_HASTA_FIN_PREGUNTA && !state.questionPlayed) {
         return showAlert("alert-question", "Primero escucha la pregunta completa antes de elegir cómo responder.");
       }
 
@@ -1974,11 +2280,18 @@
 
       if (playBtn) {
         const letra = playBtn.dataset.letra;
+        const optKey = `opt:${letra}`;
+        if (togglePauseForKey(optKey)) return;
+
         const opt = q.opciones.find(o => o.letra === letra);
         if (!opt) return;
         document.querySelectorAll(".btn-play-opt").forEach(b => (b.textContent = "▶ Escuchar"));
         reproducirMediaConRespaldo(optAudioEl, opt.audio, opt.textoDemo, {
-          onStart: () => { playBtn.textContent = "⏸ Sonando..."; },
+          key: optKey,
+          onStart: () => { playBtn.textContent = permitirPausaMedia() ? "⏸ Pausar" : "⏸ Sonando..."; },
+          onPause: () => { playBtn.textContent = "▶ Reanudar"; },
+          onResume: () => { playBtn.textContent = "⏸ Pausar"; },
+          onStop: () => { playBtn.textContent = "▶ Escuchar"; },
           onEnd: () => { playBtn.textContent = "▶ Escuchar"; }
         });
       }
@@ -2048,7 +2361,11 @@
 
       await enqueueItemUpload(payload, `B${bloqueCfg.id} · P${q.num}/25 [${state.currentModality}: ${descExtra}]`);
 
-      // Determinar siguiente paso
+      avanzarSiguientePreguntaOBloque();
+    });
+
+    function avanzarSiguientePreguntaOBloque() {
+      const bloqueCfg = APP_CONFIG.BLOQUES_ESTRUCTURA[state.currentBlockIndex];
       if (state.currentBlockQuestionPos < bloqueCfg.preguntas.length - 1) {
         state.currentBlockQuestionPos++;
         state.currentItemNum = bloqueCfg.preguntas[state.currentBlockQuestionPos];
@@ -2061,7 +2378,16 @@
         renderClosingGrid();
         goToScreen("screen-closing");
       }
-    });
+    }
+
+    const btnDevSkipQ = document.getElementById("btnDevSkipQuestion");
+    if (btnDevSkipQ) {
+      btnDevSkipQ.addEventListener("click", () => {
+        if (!esModoDevSinBloqueos()) return;
+        appendDemoLog(`Pregunta ${state.currentItemNum}/25 omitida en Modo Dev (sin guardar)`, "pending");
+        avanzarSiguientePreguntaOBloque();
+      });
+    }
   }
 
   // ==========================================================================
@@ -2072,11 +2398,14 @@
     grid.innerHTML = "";
 
     const meta = APP_CONFIG.CIERRE_SELECCIONES_EXACTAS;
-    const requiereEscuchar = Boolean(APP_CONFIG.BLOQUEAR_SELECCION_CIERRE_HASTA_ESCUCHAR);
+    const devSinBloqueos = esModoDevSinBloqueos();
+    const requiereEscuchar = !devSinBloqueos && Boolean(APP_CONFIG.BLOQUEAR_SELECCION_CIERRE_HASTA_ESCUCHAR);
 
-    document.getElementById("closingRuleHint").textContent = requiereEscuchar
-      ? `Escucha cada audio para habilitarlo y elige exactamente ${meta}`
-      : `Elige exactamente ${meta} preguntas de tu preferencia`;
+    document.getElementById("closingRuleHint").textContent = devSinBloqueos
+      ? "Modo Dev activo: puedes seleccionar sin escuchar todo y enviar cuando gustes"
+      : (requiereEscuchar
+          ? `Escucha cada audio para habilitarlo y elige exactamente ${meta}`
+          : `Elige exactamente ${meta} preguntas de tu preferencia`);
 
     state.closingState.forEach((item, idx) => {
       const bloqueado = requiereEscuchar && !item.reproducido;
@@ -2108,14 +2437,20 @@
   function updateClosingCounter() {
     const count = state.closingState.filter(i => i.seleccionado).length;
     const meta = APP_CONFIG.CIERRE_SELECCIONES_EXACTAS;
+    const devSinBloqueos = esModoDevSinBloqueos();
+
     document.getElementById("closingSelectionCounter").innerHTML =
       `Seleccionadas: <strong>${count} / ${meta} exactas</strong>`;
 
     const btnFinish = document.getElementById("btnFinishEvaluation");
-    btnFinish.disabled = count !== meta;
-    btnFinish.textContent = count === meta
-      ? `Finalizar y enviar evaluación (${count}/${meta})`
-      : `Selecciona exactamente ${meta} preguntas (${count}/${meta})`;
+    btnFinish.disabled = devSinBloqueos ? false : (count !== meta);
+    if (count === meta) {
+      btnFinish.textContent = `Finalizar y enviar evaluación (${count}/${meta})`;
+    } else if (devSinBloqueos) {
+      btnFinish.textContent = `Finalizar evaluación (${count}/${meta} · Dev)`;
+    } else {
+      btnFinish.textContent = `Selecciona exactamente ${meta} preguntas (${count}/${meta})`;
+    }
   }
 
   function resetUnfinishedClosingVisuals() {
@@ -2137,25 +2472,61 @@
   function setupClosingModule() {
     const closingAudioEl = document.getElementById("closingAudioElement");
 
+    const btnDevAuto10 = document.getElementById("btnDevAutoSelect10");
+    if (btnDevAuto10) {
+      btnDevAuto10.addEventListener("click", () => {
+        if (!esModoDevSinBloqueos()) return;
+        const meta = APP_CONFIG.CIERRE_SELECCIONES_EXACTAS;
+        state.closingState.forEach((item, i) => {
+          item.reproducido = true;
+          item.seleccionado = i < meta;
+        });
+        renderClosingGrid();
+      });
+    }
+
     document.getElementById("closingGrid").addEventListener("click", (e) => {
       const playBtn = e.target.closest(".btn-closing-play");
       const selBtn = e.target.closest(".btn-select-toggle");
 
       if (playBtn) {
         const idx = Number(playBtn.dataset.idx);
+        const closeKey = `closing:${idx}`;
+        if (togglePauseForKey(closeKey)) return;
+
         const item = state.closingState[idx];
         const card = playBtn.closest(".closing-card");
         const selectBtnCard = card.querySelector(".btn-select-toggle");
+        const pillEl = card.querySelector(".closing-status-pill");
 
         resetUnfinishedClosingVisuals();
         showAlert("alert-closing", "");
 
         reproducirMediaConRespaldo(closingAudioEl, item.audio, item.textoDemo, {
+          key: closeKey,
           onStart: () => {
-            playBtn.textContent = "⏸ Sonando...";
+            playBtn.textContent = permitirPausaMedia() ? "⏸ Pausar" : "⏸ Sonando...";
             if (!item.seleccionado && !item.reproducido) {
-              card.querySelector(".closing-status-pill").textContent = "Escuchando...";
+              pillEl.textContent = "Escuchando...";
             }
+          },
+          onPause: () => {
+            playBtn.textContent = "▶ Reanudar";
+            if (!item.seleccionado && !item.reproducido) {
+              pillEl.textContent = "Pausado";
+            }
+          },
+          onResume: () => {
+            playBtn.textContent = "⏸ Pausar";
+            if (!item.seleccionado && !item.reproducido) {
+              pillEl.textContent = "Escuchando...";
+            }
+          },
+          onStop: () => {
+            playBtn.textContent = "▶ Escuchar";
+            pillEl.textContent = item.seleccionado
+              ? "✓ Verde"
+              : (item.reproducido ? "Escuchada" : "Sin escuchar");
           },
           onEnd: () => {
             item.reproducido = true;
@@ -2165,7 +2536,7 @@
               if (!item.seleccionado) selectBtnCard.textContent = "Seleccionar";
             }
             if (!item.seleccionado) {
-              card.querySelector(".closing-status-pill").textContent = "Escuchada";
+              pillEl.textContent = "Escuchada";
             }
           }
         });
@@ -2176,7 +2547,7 @@
         const item = state.closingState[idx];
         const meta = APP_CONFIG.CIERRE_SELECCIONES_EXACTAS;
 
-        if (APP_CONFIG.BLOQUEAR_SELECCION_CIERRE_HASTA_ESCUCHAR && !item.reproducido) {
+        if (!esModoDevSinBloqueos() && APP_CONFIG.BLOQUEAR_SELECCION_CIERRE_HASTA_ESCUCHAR && !item.reproducido) {
           return showAlert("alert-closing", "Escucha completa esta pregunta antes de seleccionarla.");
         }
 
@@ -2201,7 +2572,7 @@
     document.getElementById("btnFinishEvaluation").addEventListener("click", async () => {
       const meta = APP_CONFIG.CIERRE_SELECCIONES_EXACTAS;
       const seleccionados = state.closingState.filter(i => i.seleccionado).length;
-      if (seleccionados !== meta) {
+      if (!esModoDevSinBloqueos() && seleccionados !== meta) {
         return showAlert("alert-closing", `Debes seleccionar exactamente ${meta} preguntas (llevas ${seleccionados}).`);
       }
 

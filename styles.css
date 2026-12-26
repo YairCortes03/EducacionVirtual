@@ -1862,3 +1862,27 @@ label.field-label {
     font-size: 15.5px;
   }
 }
+
+/* ============================================================================
+   CONTROLES DE PAUSA Y MODO DESARROLLADOR (v6.3)
+   ============================================================================ */
+.btn-media-icon {
+  display: inline-block;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.stimulus-video-player.clickable-pause {
+  cursor: pointer;
+}
+
+.demo-drawer-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.demo-drawer-links a {
+  margin-right: 4px;
+}
