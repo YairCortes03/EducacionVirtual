@@ -1,5 +1,5 @@
 /**
- * CONFIGURACIÓN CENTRAL (v6.1 - Árbol de carpetas listo para GitHub y Vercel)
+ * CONFIGURACIÓN CENTRAL (v6.2 - Reproducción por segmentos sin recortar + Logo UNRC.png)
  * Proyecto: "Educar en la era virtual: escuchar como condición necesaria para el aprendizaje"
  * Universidad Nacional Rosario Castellanos
  *
@@ -22,6 +22,21 @@ const RUTAS_MEDIA = {
   OPCIONES_DIR: "assets/opciones",
   SELECCIONAR_DIR: "assets/seleccionar"
 };
+
+// Convierte minutos y segundos a segundos totales (ej. mmss(5, 15) -> 315)
+function mmss(min, seg = 0) {
+  return (Number(min) * 60) + Number(seg);
+}
+
+// Cortes provisionales por defecto (5 min por bloque) para los 8 archivos completos.
+// Cuando tengas los minutos exactos de cada grupo, edita el arreglo "segmentos" del grupo correspondiente.
+function segmentosPorDefecto() {
+  return [
+    { inicioSeg: mmss(0, 0),  finSeg: mmss(5, 0) },   // Bloque 1: 00:00 a 05:00
+    { inicioSeg: mmss(5, 0),  finSeg: mmss(10, 0) },  // Bloque 2: 05:00 a 10:00
+    { inicioSeg: mmss(10, 0), finSeg: null }          // Bloque 3: 10:00 hasta el final del archivo
+  ];
+}
 
 const CLAVES_PRUEBA_25 = [
   "B", "D", "A", "C", "A",
@@ -120,13 +135,15 @@ const APP_CONFIG = {
   // Identidad institucional
   PROYECTO_TITULO: "Educar en la era virtual: escuchar como condición necesaria para el aprendizaje",
   INSTITUCION: "Universidad Nacional Rosario Castellanos",
-  LOGO_URL: `${RUTAS_MEDIA.LOGOS_DIR}/logo-urc.png`,
+  LOGO_URL: `${RUTAS_MEDIA.LOGOS_DIR}/UNRC.png`,
   LOGO_CANDIDATOS: [
+    `${RUTAS_MEDIA.LOGOS_DIR}/UNRC.png`,
+    `${RUTAS_MEDIA.LOGOS_DIR}/unrc.png`,
     `${RUTAS_MEDIA.LOGOS_DIR}/logo-urc.png`,
     `${RUTAS_MEDIA.LOGOS_DIR}/logo-urc.svg`,
     `${RUTAS_MEDIA.LOGOS_DIR}/logo-urc.jpg`,
     "assets/img/logo-urc.png",
-    "LOGOS/logo-urc.png"
+    "LOGOS/UNRC.png"
   ],
 
   // ==========================================================================
@@ -248,6 +265,12 @@ const APP_CONFIG = {
         construirCandidatosBloque("G1", "G1_C-P-A", "mp3", 1),
         construirCandidatosBloque("G1", "G1_C-P-A", "mp3", 2),
         construirCandidatosBloque("G1", "G1_C-P-A", "mp3", 3)
+      ],
+      // Edita aqui los cortes exactos (min, seg) de este grupo sin recortar el archivo:
+      segmentos: [
+        { inicioSeg: mmss(0, 0),  finSeg: mmss(5, 0) },
+        { inicioSeg: mmss(5, 0),  finSeg: mmss(10, 0) },
+        { inicioSeg: mmss(10, 0), finSeg: null }
       ]
     },
     G2: {
@@ -258,6 +281,12 @@ const APP_CONFIG = {
         construirCandidatosBloque("G2", "G2_C-SP-A", "mp3", 1),
         construirCandidatosBloque("G2", "G2_C-SP-A", "mp3", 2),
         construirCandidatosBloque("G2", "G2_C-SP-A", "mp3", 3)
+      ],
+      // Edita aqui los cortes exactos (min, seg) de este grupo sin recortar el archivo:
+      segmentos: [
+        { inicioSeg: mmss(0, 0),  finSeg: mmss(5, 0) },
+        { inicioSeg: mmss(5, 0),  finSeg: mmss(10, 0) },
+        { inicioSeg: mmss(10, 0), finSeg: null }
       ]
     },
     G3: {
@@ -268,6 +297,12 @@ const APP_CONFIG = {
         construirCandidatosBloque("G3", "G3_C-P-AV", "mp4", 1),
         construirCandidatosBloque("G3", "G3_C-P-AV", "mp4", 2),
         construirCandidatosBloque("G3", "G3_C-P-AV", "mp4", 3)
+      ],
+      // Edita aqui los cortes exactos (min, seg) de este grupo sin recortar el archivo:
+      segmentos: [
+        { inicioSeg: mmss(0, 0),  finSeg: mmss(5, 0) },
+        { inicioSeg: mmss(5, 0),  finSeg: mmss(10, 0) },
+        { inicioSeg: mmss(10, 0), finSeg: null }
       ]
     },
     G4: {
@@ -278,6 +313,12 @@ const APP_CONFIG = {
         construirCandidatosBloque("G4", "G4_C-SP-AV", "mp4", 1),
         construirCandidatosBloque("G4", "G4_C-SP-AV", "mp4", 2),
         construirCandidatosBloque("G4", "G4_C-SP-AV", "mp4", 3)
+      ],
+      // Edita aqui los cortes exactos (min, seg) de este grupo sin recortar el archivo:
+      segmentos: [
+        { inicioSeg: mmss(0, 0),  finSeg: mmss(5, 0) },
+        { inicioSeg: mmss(5, 0),  finSeg: mmss(10, 0) },
+        { inicioSeg: mmss(10, 0), finSeg: null }
       ]
     },
     G5: {
@@ -288,6 +329,12 @@ const APP_CONFIG = {
         construirCandidatosBloque("G5", "G5_D-P-A", "mp3", 1),
         construirCandidatosBloque("G5", "G5_D-P-A", "mp3", 2),
         construirCandidatosBloque("G5", "G5_D-P-A", "mp3", 3)
+      ],
+      // Edita aqui los cortes exactos (min, seg) de este grupo sin recortar el archivo:
+      segmentos: [
+        { inicioSeg: mmss(0, 0),  finSeg: mmss(5, 0) },
+        { inicioSeg: mmss(5, 0),  finSeg: mmss(10, 0) },
+        { inicioSeg: mmss(10, 0), finSeg: null }
       ]
     },
     G6: {
@@ -298,6 +345,12 @@ const APP_CONFIG = {
         construirCandidatosBloque("G6", "G6_D-SP-A", "mp3", 1),
         construirCandidatosBloque("G6", "G6_D-SP-A", "mp3", 2),
         construirCandidatosBloque("G6", "G6_D-SP-A", "mp3", 3)
+      ],
+      // Edita aqui los cortes exactos (min, seg) de este grupo sin recortar el archivo:
+      segmentos: [
+        { inicioSeg: mmss(0, 0),  finSeg: mmss(5, 0) },
+        { inicioSeg: mmss(5, 0),  finSeg: mmss(10, 0) },
+        { inicioSeg: mmss(10, 0), finSeg: null }
       ]
     },
     G7: {
@@ -308,6 +361,12 @@ const APP_CONFIG = {
         construirCandidatosBloque("G7", "G7_D-P-AV", "mp4", 1),
         construirCandidatosBloque("G7", "G7_D-P-AV", "mp4", 2),
         construirCandidatosBloque("G7", "G7_D-P-AV", "mp4", 3)
+      ],
+      // Edita aqui los cortes exactos (min, seg) de este grupo sin recortar el archivo:
+      segmentos: [
+        { inicioSeg: mmss(0, 0),  finSeg: mmss(5, 0) },
+        { inicioSeg: mmss(5, 0),  finSeg: mmss(10, 0) },
+        { inicioSeg: mmss(10, 0), finSeg: null }
       ]
     },
     G8: {
@@ -318,6 +377,12 @@ const APP_CONFIG = {
         construirCandidatosBloque("G8", "G8_D-SP-AV", "mp4", 1),
         construirCandidatosBloque("G8", "G8_D-SP-AV", "mp4", 2),
         construirCandidatosBloque("G8", "G8_D-SP-AV", "mp4", 3)
+      ],
+      // Edita aqui los cortes exactos (min, seg) de este grupo sin recortar el archivo:
+      segmentos: [
+        { inicioSeg: mmss(0, 0),  finSeg: mmss(5, 0) },
+        { inicioSeg: mmss(5, 0),  finSeg: mmss(10, 0) },
+        { inicioSeg: mmss(10, 0), finSeg: null }
       ]
     }
   },

@@ -160,6 +160,50 @@ def copy_if_needed(src: Path, dst: Path):
         return
     shutil.copy2(src, dst)
 
+def pick_institutional_logo(imgs):
+    """Elige prioritariamente el logo institucional (UNRC/URC/logo) y evita tomar íconos como Micrófono o Grabar."""
+    if not imgs:
+        return None
+    prioridad_alta = ("unrc", "urc", "rosario", "castellanos", "logo")
+    evitar = ("microfono", "grabar", "grabacion", "pulsa", "iniciar", "flecha")
+
+    for p in imgs:
+        k = norm_key(p.stem)
+        if any(tok in k for tok in prioridad_alta) and not any(bad in k for bad in evitar):
+            return p
+    for p in imgs:
+        k = norm_key(p.stem)
+        if not any(bad in k for bad in evitar):
+            return p
+    return imgs[0]
+
+
+def ingest_logos_only(logos_dir: Path, root: Path):
+    ensure_tree(root)
+    assets = root / "assets"
+    if not logos_dir or not logos_dir.exists():
+        print(f"[AVISO] No se encontró la carpeta de logos: {logos_dir}")
+        return 0
+
+    imgs = list_media_files(logos_dir, IMG_EXTS)
+    if not imgs:
+        print(f"[AVISO] No hay imágenes dentro de: {logos_dir}")
+        return 0
+
+    elegido = pick_institutional_logo(imgs)
+    # Conserva nombre limpio (UNRC.png si es UNRC, o logo-urc.<ext>)
+    ext = elegido.suffix.lower()
+    dst_name = f"UNRC{ext}" if "unrc" in norm_key(elegido.stem) else f"logo-urc{ext}"
+    copy_if_needed(elegido, assets / "logos" / dst_name)
+
+    omitidos = [p.name for p in imgs if p != elegido]
+    print(f"[OK] Logo institucional copiado -> assets/logos/{dst_name} (desde {elegido.name})")
+    if omitidos:
+        print(f"[INFO] Íconos auxiliares en LOGOS omitidos del encabezado: {', '.join(omitidos)}")
+    return 1
+
+
+
 
 def ingest_from_source(origen: Path, logos_dir: Path, root: Path):
     ensure_tree(root)
@@ -210,14 +254,10 @@ def ingest_from_source(origen: Path, logos_dir: Path, root: Path):
                 copy_if_needed(f, assets / "seleccionar" / f"{cid}{f.suffix.lower()}")
                 copiados += 1
 
-    # 5. Logo institucional
+    # 5. Logo institucional (prioriza UNRC.png y evita íconos de micrófono/grabación)
     logo_search = logos_dir or find_subfolder(origen.parent, ["LOGOS", "Logos", "Logo"])
     if logo_search and logo_search.exists():
-        imgs = list_media_files(logo_search, IMG_EXTS)
-        if imgs:
-            first_logo = imgs[0]
-            copy_if_needed(first_logo, assets / "logos" / f"logo-urc{first_logo.suffix.lower()}")
-            copiados += 1
+        copiados += ingest_logos_only(logo_search, root)
 
     print(f"[OK] Se organizaron/copiaron {copiados} archivos en assets/.")
 
@@ -246,12 +286,13 @@ def build_manifest(root: Path):
         if mb >= GITHUB_WARN_MB:
             pesados.append((rel_posix(p, root), mb))
 
-    # 1. Logo
+    # 1. Logo institucional (prioriza UNRC.png / logo-urc)
     for folder in [assets / "logos", assets / "img", alt_logos]:
         imgs = list_media_files(folder, IMG_EXTS) if folder else []
         if imgs:
-            manifest["logo"] = rel_posix(imgs[0], root)
-            register_size(imgs[0])
+            elegido = pick_institutional_logo(imgs)
+            manifest["logo"] = rel_posix(elegido, root)
+            register_size(elegido)
             break
 
     # 2. Grupos G1-G8 (busca bloques B1, B2, B3; si solo hay archivo completo, lo asigna como respaldo)
@@ -388,12 +429,16 @@ def main():
         ensure_tree(root)
         print("[OK] Árbol de carpetas creado dentro de assets/.")
 
+    logos = Path(args.logos).expanduser().resolve() if args.logos else None
     if args.origen:
         origen = Path(args.origen).expanduser().resolve()
-        logos = Path(args.logos).expanduser().resolve() if args.logos else None
         if not origen.exists():
             raise SystemExit(f"[ERROR] No existe la ruta de origen: {origen}")
         ingest_from_source(origen, logos, root)
+    elif logos:
+        if not logos.exists():
+            raise SystemExit(f"[ERROR] No existe la ruta de logos: {logos}")
+        ingest_logos_only(logos, root)
 
     build_manifest(root)
 

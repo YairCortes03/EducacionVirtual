@@ -1,5 +1,6 @@
 /**
- * MOTOR LÓGICO (v6.1) - Plataforma de Evaluación Auditiva (UNRC)
+ * MOTOR LÓGICO (v6.2) - Plataforma de Evaluación Auditiva (UNRC)
+ * - Reproducción segmentada por marcas de tiempo (inicioSeg/finSeg) sin recortar archivos físicos.
  * - Resolución inteligente de rutas por subcarpetas + soporte de media-manifest.js para GitHub/Vercel.
  * - Paso 3: Respuesta única (radio) en Condición física y Situación emocional.
  * - Paso 4: Tamizaje acústico de 4 pruebas compacto y con instrucciones destacadas.
@@ -323,6 +324,7 @@
   }
 
   let activeSpeechTimer = null;
+  let activeSegmentTimer = null;
   let activeSpeechToken = 0;
 
   function stopAllAudiosAndSpeech() {
@@ -331,10 +333,15 @@
       clearInterval(activeSpeechTimer);
       activeSpeechTimer = null;
     }
+    if (activeSegmentTimer) {
+      clearInterval(activeSegmentTimer);
+      activeSegmentTimer = null;
+    }
     ["baseAudioElement", "baseVideoElement", "questionAudioElement", "optionAudioElement", "closingAudioElement"].forEach(id => {
       const m = document.getElementById(id);
       if (m) {
         m.onplay = null;
+        m.onloadedmetadata = null;
         m.ontimeupdate = null;
         m.onended = null;
         m.onerror = null;
@@ -370,6 +377,7 @@
     const onProgress = callbacks.onProgress || (() => {});
     const onEnd = callbacks.onEnd || (() => {});
     const onMissingAll = callbacks.onMissingAll || (() => {});
+    const segmento = callbacks.segmento || null;
 
     const candidatos = normalizarListaCandidatos(srcOrList);
     let idxCandidato = 0;
@@ -434,36 +442,123 @@
 
       const urlActual = candidatos[idxCandidato++];
       let yaFalloEste = false;
+      let segmentoTerminado = false;
+      let inicioEf = 0;
+      let finEf = null;
+
+      const limpiarRelojSegmento = () => {
+        if (activeSegmentTimer) {
+          clearInterval(activeSegmentTimer);
+          activeSegmentTimer = null;
+        }
+      };
+
+      const finalizarReproduccion = (durRel) => {
+        if (segmentoTerminado || tokenActual !== activeSpeechToken) return;
+        segmentoTerminado = true;
+        limpiarRelojSegmento();
+        if (!mediaEl.paused) {
+          try { mediaEl.pause(); } catch (_) {}
+        }
+        const d = Number.isFinite(durRel) && durRel > 0 ? durRel : (mediaEl.duration || 0);
+        onProgress(100, d, d);
+        onEnd(false);
+      };
+
+      const calcularLimitesSegmento = () => {
+        const durTotal = Number.isFinite(mediaEl.duration) && mediaEl.duration > 0 ? mediaEl.duration : null;
+        if (!segmento) {
+          inicioEf = 0;
+          finEf = durTotal;
+          return;
+        }
+        const reqIni = Math.max(0, Number(segmento.inicioSeg) || 0);
+        const reqFin = (segmento.finSeg !== null && segmento.finSeg !== undefined && Number.isFinite(Number(segmento.finSeg)))
+          ? Number(segmento.finSeg)
+          : null;
+
+        if (durTotal !== null) {
+          inicioEf = reqIni < durTotal ? reqIni : 0;
+          finEf = reqFin !== null ? Math.min(durTotal, reqFin) : durTotal;
+          if (finEf <= inicioEf) finEf = durTotal;
+        } else {
+          inicioEf = reqIni;
+          finEf = reqFin;
+        }
+      };
+
+      const actualizarProgreso = () => {
+        if (segmentoTerminado || tokenActual !== activeSpeechToken) return;
+        calcularLimitesSegmento();
+
+        const curAbs = mediaEl.currentTime || 0;
+        if (finEf !== null && curAbs >= finEf - 0.05) {
+          finalizarReproduccion(Math.max(0.1, finEf - inicioEf));
+          return;
+        }
+
+        if (finEf !== null && finEf > inicioEf) {
+          const curRel = Math.max(0, curAbs - inicioEf);
+          const durRel = Math.max(0.1, finEf - inicioEf);
+          onProgress(Math.min(100, (curRel / durRel) * 100), curRel, durRel);
+        } else if (mediaEl.duration > 0) {
+          onProgress((curAbs / mediaEl.duration) * 100, curAbs, mediaEl.duration);
+        }
+      };
 
       const manejarFallo = () => {
         if (yaFalloEste || tokenActual !== activeSpeechToken) return;
         yaFalloEste = true;
+        limpiarRelojSegmento();
+        mediaEl.dataset.loadedUrl = "";
         intentarSiguiente();
       };
 
-      mediaEl.onplay = () => { if (tokenActual === activeSpeechToken) onStart(false); };
-      mediaEl.ontimeupdate = () => {
-        if (tokenActual === activeSpeechToken && mediaEl.duration > 0) {
-          onProgress((mediaEl.currentTime / mediaEl.duration) * 100, mediaEl.currentTime, mediaEl.duration);
+      mediaEl.onplay = () => {
+        if (tokenActual !== activeSpeechToken) return;
+        onStart(false);
+        limpiarRelojSegmento();
+        if (segmento) {
+          activeSegmentTimer = setInterval(actualizarProgreso, 80);
         }
       };
+      mediaEl.ontimeupdate = actualizarProgreso;
       mediaEl.onended = () => {
-        if (tokenActual !== activeSpeechToken) return;
-        onProgress(100, mediaEl.duration || 0, mediaEl.duration || 0);
-        onEnd(false);
+        calcularLimitesSegmento();
+        const durRel = (finEf !== null && finEf > inicioEf) ? (finEf - inicioEf) : (mediaEl.duration || 0);
+        finalizarReproduccion(durRel);
       };
       mediaEl.onerror = manejarFallo;
 
-      mediaEl.src = urlActual;
-      mediaEl.currentTime = 0;
-      const playPromise = mediaEl.play();
-      if (playPromise !== undefined) {
-        playPromise.catch((err) => {
-          // Si falló porque el archivo no existe o no es soportado, intenta el siguiente candidato
-          if (err && err.name !== "AbortError") {
-            manejarFallo();
-          }
-        });
+      const iniciarEnPosicion = () => {
+        if (tokenActual !== activeSpeechToken || yaFalloEste) return;
+        calcularLimitesSegmento();
+        try {
+          mediaEl.currentTime = inicioEf;
+        } catch (_) {}
+
+        const playPromise = mediaEl.play();
+        if (playPromise !== undefined) {
+          playPromise.catch((err) => {
+            if (err && err.name !== "AbortError") {
+              manejarFallo();
+            }
+          });
+        }
+      };
+
+      // Reutilizar el mismo archivo ya cargado entre Bloques 1, 2 y 3 para evitar redescargar 35 MB
+      const yaCargadoMismoArchivo = mediaEl.dataset.loadedUrl === urlActual && mediaEl.readyState >= 1;
+      if (yaCargadoMismoArchivo) {
+        iniciarEnPosicion();
+      } else {
+        mediaEl.dataset.loadedUrl = urlActual;
+        mediaEl.onloadedmetadata = () => {
+          mediaEl.onloadedmetadata = null;
+          iniciarEnPosicion();
+        };
+        mediaEl.src = urlActual;
+        try { mediaEl.load(); } catch (_) {}
       }
     };
 
@@ -484,6 +579,7 @@
         const gCfg = APP_CONFIG.GRUPOS[cod];
         const mGrupo = manifest.grupos[cod];
         if (!gCfg || !mGrupo) return;
+        gCfg.divididoEnBloques = Boolean(mGrupo.divididoEnBloques);
         if (Array.isArray(mGrupo.bloquesMedia) && mGrupo.bloquesMedia.length > 0) {
           gCfg.bloquesMedia = mGrupo.bloquesMedia.map((ruta, i) => {
             if (ruta) return [ruta];
@@ -1452,6 +1548,14 @@
   // ==========================================================================
   // 9. PANTALLA 6: ESTÍMULO POR BLOQUES (AUDIO MP3 O VIDEO MP4 SEGÚN GRUPO)
   // ==========================================================================
+  function obtenerSegmentoBloque(grupoCfg, blockIdx) {
+    if (!grupoCfg || grupoCfg.divididoEnBloques) return null;
+    if (Array.isArray(grupoCfg.segmentos) && grupoCfg.segmentos[blockIdx]) {
+      return grupoCfg.segmentos[blockIdx];
+    }
+    return null;
+  }
+
   function prepareStimulusBlock(blockIdx) {
     stopAllAudiosAndSpeech();
     state.currentBlockIndex = blockIdx;
@@ -1460,6 +1564,7 @@
     const bloqueCfg = APP_CONFIG.BLOQUES_ESTRUCTURA[blockIdx];
     const grupoCfg = APP_CONFIG.GRUPOS[state.grupo];
     const esVideo = grupoCfg && grupoCfg.tipoMedia === "video";
+    const seg = obtenerSegmentoBloque(grupoCfg, blockIdx);
 
     document.getElementById("stimulusKicker").textContent = `Paso 6 de 8 · Material (${esVideo ? "Audiovisual" : "Audio"})`;
     document.getElementById("stimulusBlockBadge").textContent = bloqueCfg.etiqueta;
@@ -1470,7 +1575,12 @@
     document.getElementById("btnPlayBaseLabel").textContent = `Reproducir ${bloqueCfg.etiqueta}`;
     document.getElementById("btnPlayBaseMedia").disabled = false;
     document.getElementById("baseMediaProgress").style.width = "0%";
-    document.getElementById("baseMediaStatus").textContent = "Listo para iniciar · 00:00 / 00:00";
+
+    let durTexto = "00:00";
+    if (seg && seg.finSeg !== null && seg.finSeg !== undefined && Number.isFinite(Number(seg.finSeg))) {
+      durTexto = formatMMSS(Math.max(0, Number(seg.finSeg) - (Number(seg.inicioSeg) || 0)));
+    }
+    document.getElementById("baseMediaStatus").textContent = `Listo para iniciar · 00:00 / ${durTexto}`;
 
     const btnStartQ = document.getElementById("btnStartBlockQuestions");
     btnStartQ.disabled = APP_CONFIG.BLOQUEAR_AVANCE_HASTA_FIN_BASE;
@@ -1526,7 +1636,15 @@
 
       const demoText = `Material simulado del ${bloqueCfg.etiqueta} para el ${grupoCfg.etiquetaSelector}. Al terminar podrás contestar las preguntas de este bloque.`;
 
+      const seg = obtenerSegmentoBloque(grupoCfg, state.currentBlockIndex);
+      if (seg) {
+        const iniFmt = formatMMSS(seg.inicioSeg || 0);
+        const finFmt = seg.finSeg !== null && seg.finSeg !== undefined ? formatMMSS(seg.finSeg) : "fin";
+        appendDemoLog(`Reproduciendo ${bloqueCfg.etiqueta} (${grupoCfg.codigo}) · corte ${iniFmt} a ${finFmt}`, "pending");
+      }
+
       reproducirMediaConRespaldo(mediaEl, mediaSrc, demoText, {
+        segmento: seg,
         onStart: (isDemo) => {
           statusEl.textContent = isDemo ? `Reproduciendo ${bloqueCfg.etiqueta} (simulado)...` : `Reproduciendo ${bloqueCfg.etiqueta}...`;
           if (isDemo && esVideo) {
